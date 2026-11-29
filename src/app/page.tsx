@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 
+import CategoryGrid from "@/components/home/category-grid";
 import Hero from "@/components/home/hero";
+import HowItWorks from "@/components/home/how-it-works";
 import LatestServices from "@/components/home/latest-services";
+import WhyChoose from "@/components/home/why-choose";
 
 function LatestServicesFallback() {
   return (
@@ -36,6 +39,12 @@ export default function HomePage() {
       <Suspense fallback={<LatestServicesFallback />}>
         <LatestServices />
       </Suspense>
+
+      <CategoryGrid />
+
+      <WhyChoose />
+
+      <HowItWorks />
     </>
   );
 }

@@ -66,3 +66,41 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   const requestHeaders = await headers();
   return getSessionUserFromHeaders(requestHeaders);
 });
+
+export type PremiumSource = {
+  subscriptionPlan?: unknown;
+  subscriptionExpiresAt?: unknown;
+};
+
+/**
+ * Premium status — client-এর একমাত্র হিসাব (Step 6)।
+ *
+ * Express-এর `premiumActive()` (wedplan-server/src/middleware/auth.js) ঠিক
+ * একই নিয়ম চালায়, তাই UI আর backend কখনো ভিন্ন সিদ্ধান্ত নেয় না:
+ *
+ *   1. `subscriptionPlan` premium না হলে → false
+ *   2. expiry-র কোনো value না থাকলে → active
+ *   3. expiry থাকলে → সেটা এখনো future কিনা
+ *
+ * কোথাও শুধু `plan === "premium"` দেখে premium ধরা হয় না — মেয়াদোত্তীর্ণ
+ * subscription premium benefit পায় না (backend enforcement-ও একই)।
+ */
+export function premiumIsActive(user: PremiumSource | null | undefined): boolean {
+  if (!user) {
+    return false;
+  }
+
+  if (user.subscriptionPlan !== "premium") {
+    return false;
+  }
+
+  const raw = user.subscriptionExpiresAt;
+
+  if (!raw) {
+    return true;
+  }
+
+  const expiresAt = new Date(String(raw)).getTime();
+
+  return Number.isFinite(expiresAt) ? expiresAt > Date.now() : false;
+}

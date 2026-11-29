@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { NextResponse } from "next/server";
 
 import { authenticate, forbidden, serverError } from "@/lib/api-auth";
+import { premiumIsActive } from "@/lib/authz";
 import {
   toObjectId,
   transactionsCollection,
@@ -10,22 +11,11 @@ import {
 
 export const runtime = "nodejs";
 
-function premiumActive(vendor: Record<string, unknown> | null) {
-  if (vendor?.subscriptionPlan !== "premium") {
-    return false;
-  }
-
-  if (!vendor.subscriptionExpiresAt) {
-    return true;
-  }
-
-  return new Date(String(vendor.subscriptionExpiresAt)).getTime() > Date.now();
-}
-
 /**
  * POST /api/subscription/checkout
  * শুধু vendor নিজের Premium subscription শুরু করতে পারবে।
  * এখানে কোনো premium activate হয় না — শুধু Stripe checkout session তৈরি হয়।
+ * Premium কি active সেটা `premiumIsActive` দেখায় (একই নিয়ম সব জায়গায়)।
  */
 export async function POST(request: Request) {
   try {
@@ -63,7 +53,12 @@ export async function POST(request: Request) {
       return forbidden("Vendor account not found.");
     }
 
-    if (premiumActive(vendor)) {
+    if (
+      premiumIsActive({
+        subscriptionPlan: vendor.subscriptionPlan,
+        subscriptionExpiresAt: vendor.subscriptionExpiresAt,
+      })
+    ) {
       return NextResponse.json(
         { error: "Your Premium plan is already active." },
         { status: 409 },

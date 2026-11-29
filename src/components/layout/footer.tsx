@@ -1,20 +1,13 @@
 import Link from "next/link";
 import { Heart, LifeBuoy, Mail, MapPin } from "lucide-react";
 
+import { WEDDING_CATEGORIES } from "@/lib/utils";
+
 const importantLinks = [
   { label: "Home", href: "/" },
   { label: "Browse Services", href: "/services" },
   { label: "Sign In", href: "/sign-in" },
   { label: "Sign Up", href: "/sign-up" },
-] as const;
-
-const serviceCategories = [
-  "Photography & Videography",
-  "Wedding Venues",
-  "Decoration & Florist",
-  "Catering Services",
-  "Makeup & Styling",
-  "Wedding Fashion",
 ] as const;
 
 type SocialPlatform = "facebook" | "instagram" | "youtube" | "pinterest";
@@ -121,16 +114,16 @@ export default function Footer() {
               Wedding Services
             </h2>
             <ul className="mt-4 space-y-2.5">
-              {serviceCategories.map((category) => (
+              {WEDDING_CATEGORIES.map((category) => (
                 <li
-                  key={category}
+                  key={category.href}
                   className="flex items-center gap-2.5 text-sm text-text-secondary"
                 >
                   <span
                     className="size-1.5 shrink-0 rounded-full bg-brand/40"
                     aria-hidden="true"
                   />
-                  {category}
+                  {category.label}
                 </li>
               ))}
             </ul>

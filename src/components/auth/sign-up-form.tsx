@@ -259,7 +259,7 @@ export default function SignUpForm({ accountType }: SignUpFormProps) {
 
       {/* Social Login */}
       <div className="grid grid-cols-2 gap-4">
-        <SocialLoginButtons />
+        <SocialLoginButtons accountType={accountType} />
       </div>
     </div>
   );

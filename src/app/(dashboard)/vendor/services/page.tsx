@@ -5,6 +5,7 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatusBadge } from "@/components/dashboard/status-badge";
 import { ServiceActions } from "@/components/dashboard/vendor/service-actions";
+import { premiumIsActive } from "@/lib/authz";
 import { requireDashboardRole } from "@/lib/dashboard-guard";
 import { getVendorServices } from "@/lib/dashboard-data";
 import { formatPrice } from "@/lib/format";
@@ -13,11 +14,17 @@ export default async function VendorServicesPage() {
   const user = await requireDashboardRole("vendor");
   const services = await getVendorServices(user.id);
 
-  const plan = (user.subscriptionPlan || "free").toLowerCase();
+  // Express-এর create rule-এর হুবহু অনুরূপ গুনা: rejected বাদে সব service
+  // (pending + approved + inactive) free plan-এর ৩টি সীমার হিসেবে গোনা হয়।
+  // Backend একই সংখ্যা দেখেই 403 দেয়, তাই UI আর server কখনো ভিন্ন বলে না।
+  const isPremium = premiumIsActive(user);
+  const managedCount = services.filter(
+    (service) => service.status !== "rejected",
+  ).length;
   const activeCount = services.filter(
     (service) => service.status === "approved" && service.isActive,
   ).length;
-  const limitReached = plan !== "premium" && activeCount >= 3;
+  const limitReached = !isPremium && managedCount >= 3;
 
   return (
     <div className="space-y-6">
@@ -27,7 +34,10 @@ export default async function VendorServicesPage() {
         action={
           <Link
             href="/vendor/services/add"
-            className="inline-flex h-10 items-center gap-2 rounded-full bg-brand px-5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark"
+            aria-disabled={limitReached}
+            className={`inline-flex h-10 items-center gap-2 rounded-full bg-brand px-5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark ${
+              limitReached ? "pointer-events-none opacity-60" : ""
+            }`}
           >
             <PlusCircle className="size-4" aria-hidden="true" />
             Add Service
@@ -38,9 +48,9 @@ export default async function VendorServicesPage() {
       <div className="rounded-2xl border border-border-custom bg-brand-light/40 p-4 text-sm text-text-secondary">
         <p className="flex items-center gap-2 font-medium text-brand-dark">
           <Sparkles className="size-4" aria-hidden="true" />
-          {plan === "premium"
+          {isPremium
             ? "Premium plan — unlimited active services."
-            : `Free plan — ${activeCount} of 3 active services used.`}
+            : `Free plan — ${managedCount} of 3 services used (${activeCount} active).`}
         </p>
         <p className="mt-1 text-xs text-text-muted">
           New services stay <strong>Pending</strong> until an admin approves
@@ -48,8 +58,8 @@ export default async function VendorServicesPage() {
         </p>
         {limitReached ? (
           <p className="mt-2 text-xs font-medium text-danger">
-            You have reached the free plan limit. Upgrade to Premium to add more
-            active services.
+            You have reached the free plan limit of 3 services. Upgrade to
+            Premium to add more services.
           </p>
         ) : null}
       </div>

@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/dashboard/empty-state";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { StatusBadge } from "@/components/dashboard/status-badge";
+import { premiumIsActive } from "@/lib/authz";
 import { requireDashboardRole } from "@/lib/dashboard-guard";
 import { getVendorBookings, getVendorStats } from "@/lib/dashboard-data";
 import { formatDate } from "@/lib/format";
@@ -25,7 +26,13 @@ export default async function VendorDashboardPage() {
   ]);
 
   const pending = bookings.filter((booking) => booking.status === "pending");
-  const plan = stats.subscriptionPlan.toLowerCase();
+
+  // plan নয়, premium status: plan premium + expiry valid হলেই premium
+  // (মেয়াদোত্তীর্ণ subscription dashboard-এ premium দেখায় না)।
+  const isPremium = premiumIsActive(user);
+  const expiresAt = user.subscriptionExpiresAt
+    ? new Date(user.subscriptionExpiresAt)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -54,7 +61,7 @@ export default async function VendorDashboardPage() {
         <StatCard
           label="Active Services"
           value={stats.activeServices}
-          hint={plan === "premium" ? "Unlimited plan" : "Free plan limit: 3"}
+          hint={isPremium ? "Unlimited plan" : "Free plan limit: 3"}
           icon={CheckCircle2}
           tone="success"
         />
@@ -74,14 +81,16 @@ export default async function VendorDashboardPage() {
         />
         <StatCard
           label="Subscription Plan"
-          value={plan === "premium" ? "Premium" : "Free"}
+          value={isPremium ? "Premium" : "Free"}
           hint={
-            plan === "premium"
-              ? "Unlimited active services"
+            isPremium
+              ? expiresAt
+                ? `Active until ${formatDate(expiresAt)}`
+                : "Unlimited active services"
               : "Upgrade for unlimited services"
           }
-          icon={plan === "premium" ? Sparkles : CreditCard}
-          tone={plan === "premium" ? "brand" : "info"}
+          icon={isPremium ? Sparkles : CreditCard}
+          tone={isPremium ? "brand" : "info"}
         />
       </section>
 

@@ -11,6 +11,7 @@ import {
 import { PageHeader } from "@/components/dashboard/page-header";
 import { StatusBadge } from "@/components/dashboard/status-badge";
 import { UpgradeButton } from "@/components/dashboard/vendor/upgrade-button";
+import { premiumIsActive } from "@/lib/authz";
 import { requireDashboardRole } from "@/lib/dashboard-guard";
 import { getVendorStats } from "@/lib/dashboard-data";
 import { formatDate } from "@/lib/format";
@@ -28,18 +29,6 @@ const PREMIUM_FEATURES = [
   "Priority visibility for your services",
 ];
 
-function premiumIsActive(plan: string, expiresAt: Date | null) {
-  if (plan.toLowerCase() !== "premium") {
-    return false;
-  }
-
-  if (!expiresAt) {
-    return true;
-  }
-
-  return expiresAt.getTime() > Date.now();
-}
-
 export default async function VendorSubscriptionPage({
   searchParams,
 }: {
@@ -53,7 +42,8 @@ export default async function VendorSubscriptionPage({
     ? new Date(user.subscriptionExpiresAt)
     : null;
 
-  const isPremium = premiumIsActive(stats.subscriptionPlan, expiresAt);
+  // একটাই নিয়ম: plan premium + expiry valid (মেয়াদোত্তীর্ণ হলে free-ই)।
+  const isPremium = premiumIsActive(user);
 
   const currentPlan = isPremium ? "premium" : "free";
 

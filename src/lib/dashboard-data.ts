@@ -1,10 +1,21 @@
-import {
-  bookingsCollection,
-  servicesCollection,
-  toObjectId,
-  transactionsCollection,
-  usersCollection,
-} from "./collections";
+import { headers } from "next/headers";
+
+import { expressFetch } from "./express-api";
+
+/**
+ * Client → Express data layer.
+ *
+ * আগে এই file MongoDB-তে সরাসরি query করত; এখন প্রতিটি getter শুধু
+ * Express API-তে request পাঠায় ও response-কে UI row shape-এ রূপান্তর করে।
+ *
+ * - Query / join / aggregation / authorization → শুধু Express-এ
+ *   (serviceRoutes, bookingRoutes, adminRoutes, vendorRoutes)
+ * - Identity কখনো URL/body/param-এ যায় না: browser-এর Better Auth session
+ *   cookie Express-এ forward হয়, Express নিজে MongoDB `session` collection
+ *   থেকে verify করে। তাই এখানে পাঠানো id-তে কোনো ভরসা নেই।
+ * - Public route-এ (homepage/browse/details) কোনো cookie যায় না,
+ *   তাই public page dynamic হয়ে যায় না।
+ */
 
 type Doc = Record<string, unknown>;
 
@@ -46,9 +57,43 @@ function asDateString(value: unknown): string {
   return String(value);
 }
 
-/** ইউজারের টাইপ করা text সরাসরি regex হিসেবে ব্যবহার না করার জন্য। */
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Session cookie — server component-এর header থেকে, শুধু auth route-এ। */
+async function sessionCookie(): Promise<string | null> {
+  try {
+    const store = await headers();
+    return store.get("cookie");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Express GET request। non-200 বা নেটওয়ার্ক ব্যর্থ হলে `null`/default
+ * ফেরত — UI-র empty state আগের মতোই কাজ করে, crash হয় না।
+ */
+async function readJson<T>(
+  path: string,
+  options: { auth?: boolean } = {},
+): Promise<T | null> {
+  const cookie = options.auth === false ? null : await sessionCookie();
+
+  const response = await expressFetch(path, { cookie });
+
+  if (!response.ok) {
+    return null;
+  }
+
+  try {
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function asDoc(value: unknown): Doc | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Doc)
+    : undefined;
 }
 
 export type BookingRow = {
@@ -71,102 +116,56 @@ export type BookingRow = {
   customerEmail: string;
 };
 
-async function joinBookings(docs: Doc[]): Promise<BookingRow[]> {
-  if (docs.length === 0) {
-    return [];
-  }
+/**
+ * Express প্রতিটি booking-এর সঙ্গে `service`, `vendor`, `customer` নিরাপদ
+ * তথ্য জোড়া দিয়ে দেয় — এখানে শুধু row তৈরি হয়, query নয়।
+ */
+function mapBooking(doc: Doc): BookingRow {
+  const service = asDoc(doc.service);
+  const vendor = asDoc(doc.vendor);
+  const customer = asDoc(doc.customer);
 
-  const serviceIds = docs
-    .map((doc) => toObjectId(String(doc.serviceId ?? "")))
-    .filter((id): id is NonNullable<typeof id> => id !== null);
-
-  const userIds = docs.flatMap((doc) => [
-    toObjectId(String(doc.vendorId ?? "")),
-    toObjectId(String(doc.customerId ?? "")),
-  ]);
-
-  const validUserIds = userIds.filter(
-    (id): id is NonNullable<typeof id> => id !== null,
-  );
-
-  const [services, users] = await Promise.all([
-    serviceIds.length
-      ? servicesCollection().find({ _id: { $in: serviceIds } }).toArray()
-      : Promise.resolve([]),
-    validUserIds.length
-      ? usersCollection().find({ _id: { $in: validUserIds } }).toArray()
-      : Promise.resolve([]),
-  ]);
-
-  const serviceMap = new Map(
-    services.map((service) => [String(service._id), service]),
-  );
-  const userMap = new Map(users.map((user) => [String(user._id), user]));
-
-  return docs.map((doc) => {
-    const service = serviceMap.get(String(doc.serviceId ?? ""));
-    const vendor = userMap.get(String(doc.vendorId ?? ""));
-    const customer = userMap.get(String(doc.customerId ?? ""));
-
-    return {
-      id: String(doc._id),
-      status: asString(doc.status, "pending"),
-      eventDate: asDateString(doc.eventDate),
-      eventLocation: asString(doc.eventLocation),
-      message: asString(doc.message),
-      createdAt: asDateString(doc.createdAt),
-      serviceId: String(doc.serviceId ?? ""),
-      serviceName: asString(service?.serviceName, "Service removed"),
-      serviceImage: firstImage(service?.images),
-      servicePrice: asNumber(service?.price),
-      serviceCategory: asString(service?.category),
-      vendorId: String(doc.vendorId ?? ""),
-      vendorName: asString(vendor?.name, "Vendor"),
-      vendorBusinessName: asString(vendor?.businessName),
-      customerId: String(doc.customerId ?? ""),
-      customerName: asString(customer?.name, "Customer"),
-      customerEmail: asString(customer?.email),
-    };
-  });
+  return {
+    id: String(doc._id),
+    status: asString(doc.status, "pending"),
+    eventDate: asDateString(doc.eventDate),
+    eventLocation: asString(doc.eventLocation),
+    message: asString(doc.message),
+    createdAt: asDateString(doc.createdAt),
+    serviceId: String(doc.serviceId ?? ""),
+    serviceName: asString(service?.serviceName, "Service removed"),
+    serviceImage: firstImage(service?.images),
+    servicePrice: asNumber(service?.price),
+    serviceCategory: asString(service?.category),
+    vendorId: String(doc.vendorId ?? ""),
+    vendorName: asString(vendor?.name, "Vendor"),
+    vendorBusinessName: asString(vendor?.businessName),
+    customerId: String(doc.customerId ?? ""),
+    customerName: asString(customer?.name, "Customer"),
+    customerEmail: asString(customer?.email),
+  };
 }
 
+function mapBookings(docs: unknown): BookingRow[] {
+  return Array.isArray(docs) ? docs.map((doc) => mapBooking(asDoc(doc) ?? {})) : [];
+}
+
+/**
+ * Identity সবসময় session থেকে Express নিজে ঠিক করে — নিচের id parameter
+ * কেবল call site-এর সঙ্গে রাখা আছে, কোনো কাজে লাগে না (trusted নয়)।
+ */
 export async function getCustomerBookings(customerId: string) {
-  const oid = toObjectId(customerId);
-
-  if (!oid) {
-    return [] as BookingRow[];
-  }
-
-  const docs = await bookingsCollection()
-    .find({ customerId: oid })
-    .sort({ createdAt: -1 })
-    .toArray();
-
-  return joinBookings(docs as Doc[]);
+  void customerId;
+  return mapBookings(await readJson("/bookings"));
 }
 
 export async function getAllBookings() {
-  const docs = await bookingsCollection()
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray();
-
-  return joinBookings(docs as Doc[]);
+  return mapBookings(await readJson("/bookings"));
 }
 
 export async function getVendorBookings(vendorId: string) {
-  const oid = toObjectId(vendorId);
-
-  if (!oid) {
-    return [] as BookingRow[];
-  }
-
-  const docs = await bookingsCollection()
-    .find({ vendorId: oid })
-    .sort({ createdAt: -1 })
-    .toArray();
-
-  return joinBookings(docs as Doc[]);
+  void vendorId;
+  return mapBookings(await readJson("/bookings"));
 }
 
 export type BookingCounts = {
@@ -177,46 +176,26 @@ export type BookingCounts = {
   cancelled: number;
 };
 
-async function countByStatus(
-  match: Record<string, unknown>,
-): Promise<BookingCounts> {
-  const grouped = await bookingsCollection()
-    .aggregate([
-      { $match: match },
-      { $group: { _id: "$status", count: { $sum: 1 } } },
-    ])
-    .toArray();
+const EMPTY_COUNTS: BookingCounts = {
+  total: 0,
+  pending: 0,
+  accepted: 0,
+  rejected: 0,
+  cancelled: 0,
+};
 
-  const counts: BookingCounts = {
-    total: 0,
-    pending: 0,
-    accepted: 0,
-    rejected: 0,
-    cancelled: 0,
-  };
-
-  for (const row of grouped) {
-    const status = String(row._id ?? "").toLowerCase();
-    const count = Number(row.count ?? 0);
-    counts.total += count;
-
-    if (status === "pending") counts.pending += count;
-    if (status === "accepted") counts.accepted += count;
-    if (status === "rejected") counts.rejected += count;
-    if (status === "cancelled") counts.cancelled += count;
-  }
-
-  return counts;
+export function getCustomerBookingCounts(customerId: string): Promise<BookingCounts> {
+  void customerId;
+  return readJson<BookingCounts>("/bookings/counts").then(
+    (counts) => counts ?? { ...EMPTY_COUNTS },
+  );
 }
 
-export function getCustomerBookingCounts(customerId: string) {
-  const oid = toObjectId(customerId);
-  return countByStatus(oid ? { customerId: oid } : { customerId: null });
-}
-
-export function getVendorBookingCounts(vendorId: string) {
-  const oid = toObjectId(vendorId);
-  return countByStatus(oid ? { vendorId: oid } : { vendorId: null });
+export function getVendorBookingCounts(vendorId: string): Promise<BookingCounts> {
+  void vendorId;
+  return readJson<BookingCounts>("/bookings/counts").then(
+    (counts) => counts ?? { ...EMPTY_COUNTS },
+  );
 }
 
 export type ServiceRow = {
@@ -236,7 +215,10 @@ export type ServiceRow = {
   vendorEmail: string;
 };
 
-function mapService(service: Doc, vendor?: Doc): ServiceRow {
+/** Express list endpoint প্রতিটি service-এর সঙ্গে `vendor` public তথ্য দেয়। */
+function mapService(service: Doc): ServiceRow {
+  const vendor = asDoc(service.vendor);
+
   const images = Array.isArray(service.images)
     ? service.images.filter((item): item is string => typeof item === "string")
     : typeof service.images === "string" && service.images
@@ -261,95 +243,31 @@ function mapService(service: Doc, vendor?: Doc): ServiceRow {
   };
 }
 
-/**
- * একাধিক service-এর vendor একটিই query-তে নেওয়া হয় — প্রতিটি service-র
- * জন্য আলাদা query করা হয় না (N+1 এড়াতে)।
- */
-async function mapServicesWithVendors(services: Doc[]): Promise<ServiceRow[]> {
-  if (services.length === 0) {
-    return [];
-  }
-
-  const vendorIds = services
-    .map((service) => toObjectId(String(service.vendorId ?? "")))
-    .filter((id): id is NonNullable<typeof id> => id !== null);
-
-  const vendors = vendorIds.length
-    ? await usersCollection().find({ _id: { $in: vendorIds } }).toArray()
+function mapServices(docs: unknown): ServiceRow[] {
+  return Array.isArray(docs)
+    ? docs.map((doc) => mapService(asDoc(doc) ?? {}))
     : [];
-
-  const vendorMap = new Map(
-    vendors.map((vendor) => [String(vendor._id), vendor]),
-  );
-
-  return services.map((service) =>
-    mapService(
-      service,
-      vendorMap.get(String(service.vendorId ?? "")) as Doc | undefined,
-    ),
-  );
 }
 
 export async function getVendorServices(vendorId: string) {
-  const oid = toObjectId(vendorId);
-
-  if (!oid) {
-    return [] as ServiceRow[];
-  }
-
-  const [services, vendor] = await Promise.all([
-    servicesCollection()
-      .find({ vendorId: oid })
-      .sort({ createdAt: -1 })
-      .toArray(),
-    usersCollection().findOne({ _id: oid }),
-  ]);
-
-  return services.map((service) => mapService(service as Doc, vendor as Doc));
+  void vendorId;
+  return mapServices(await readJson("/services/mine"));
 }
 
-export async function getVendorService(vendorId: string, serviceId: string) {
-  const vendorOid = toObjectId(vendorId);
-  const serviceOid = toObjectId(serviceId);
+export async function getVendorService(
+  vendorId: string,
+  serviceId: string,
+): Promise<ServiceRow | null> {
+  void vendorId;
 
-  if (!vendorOid || !serviceOid) {
-    return null;
-  }
+  const doc = await readJson(`/services/mine/${encodeURIComponent(serviceId)}`);
+  const service = asDoc(doc);
 
-  const [service, vendor] = await Promise.all([
-    servicesCollection().findOne({ _id: serviceOid, vendorId: vendorOid }),
-    usersCollection().findOne({ _id: vendorOid }),
-  ]);
-
-  if (!service) {
-    return null;
-  }
-
-  return mapService(service as Doc, vendor as Doc);
+  return service ? mapService(service) : null;
 }
 
 export async function getAdminServices() {
-  const services = await servicesCollection()
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray();
-
-  const vendorIds = services
-    .map((service) => toObjectId(String(service.vendorId ?? "")))
-    .filter((id): id is NonNullable<typeof id> => id !== null);
-
-  const vendors = vendorIds.length
-    ? await usersCollection().find({ _id: { $in: vendorIds } }).toArray()
-    : [];
-
-  const vendorMap = new Map(vendors.map((vendor) => [String(vendor._id), vendor]));
-
-  return services.map((service) =>
-    mapService(
-      service as Doc,
-      vendorMap.get(String(service.vendorId ?? "")) as Doc | undefined,
-    ),
-  );
+  return mapServices(await readJson("/admin/services"));
 }
 
 export type VendorStats = {
@@ -366,41 +284,19 @@ export async function getVendorStats(
   vendorId: string,
   subscriptionPlan: string | null | undefined,
 ): Promise<VendorStats> {
-  const oid = toObjectId(vendorId);
+  void vendorId;
 
-  if (!oid) {
-    return {
-      totalServices: 0,
-      activeServices: 0,
-      approvedServices: 0,
-      pendingServices: 0,
-      pendingBookings: 0,
-      acceptedBookings: 0,
-      subscriptionPlan: subscriptionPlan || "free",
-    };
-  }
-
-  const [totalServices, activeServices, approvedServices, pendingServices, bookingCounts] =
-    await Promise.all([
-      servicesCollection().countDocuments({ vendorId: oid }),
-      servicesCollection().countDocuments({
-        vendorId: oid,
-        status: "approved",
-        isActive: true,
-      }),
-      servicesCollection().countDocuments({ vendorId: oid, status: "approved" }),
-      servicesCollection().countDocuments({ vendorId: oid, status: "pending" }),
-      getVendorBookingCounts(vendorId),
-    ]);
+  const stats = await readJson<Partial<VendorStats>>("/vendor/stats");
 
   return {
-    totalServices,
-    activeServices,
-    approvedServices,
-    pendingServices,
-    pendingBookings: bookingCounts.pending,
-    acceptedBookings: bookingCounts.accepted,
-    subscriptionPlan: subscriptionPlan || "free",
+    totalServices: Number(stats?.totalServices ?? 0),
+    activeServices: Number(stats?.activeServices ?? 0),
+    approvedServices: Number(stats?.approvedServices ?? 0),
+    pendingServices: Number(stats?.pendingServices ?? 0),
+    pendingBookings: Number(stats?.pendingBookings ?? 0),
+    acceptedBookings: Number(stats?.acceptedBookings ?? 0),
+    // Express session user থেকে আসে — expired premium এখানেই ধরা পড়ে।
+    subscriptionPlan: stats?.subscriptionPlan || subscriptionPlan || "free",
   };
 }
 
@@ -414,23 +310,15 @@ export type AdminStats = {
 };
 
 export async function getAdminStats(): Promise<AdminStats> {
-  const [totalUsers, totalVendors, totalCustomers, totalServices, pendingServices, totalTransactions] =
-    await Promise.all([
-      usersCollection().countDocuments({}),
-      usersCollection().countDocuments({ role: "vendor" }),
-      usersCollection().countDocuments({ role: "customer" }),
-      servicesCollection().countDocuments({}),
-      servicesCollection().countDocuments({ status: "pending" }),
-      transactionsCollection().countDocuments({}),
-    ]);
+  const stats = await readJson<Partial<AdminStats>>("/admin/stats");
 
   return {
-    totalUsers,
-    totalVendors,
-    totalCustomers,
-    totalServices,
-    pendingServices,
-    totalTransactions,
+    totalUsers: Number(stats?.totalUsers ?? 0),
+    totalVendors: Number(stats?.totalVendors ?? 0),
+    totalCustomers: Number(stats?.totalCustomers ?? 0),
+    totalServices: Number(stats?.totalServices ?? 0),
+    pendingServices: Number(stats?.pendingServices ?? 0),
+    totalTransactions: Number(stats?.totalTransactions ?? 0),
   };
 }
 
@@ -447,22 +335,27 @@ export type AdminUserRow = {
 };
 
 export async function getAdminUsers(): Promise<AdminUserRow[]> {
-  const users = await usersCollection()
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray();
+  const users = await readJson("/admin/users");
 
-  return users.map((user) => ({
-    id: String(user._id),
-    name: asString(user.name, "WedPlan user"),
-    email: asString(user.email),
-    role: asString(user.role, "customer"),
-    isBlocked: user.isBlocked === true,
-    businessName: asString(user.businessName),
-    subscriptionPlan: asString(user.subscriptionPlan, "free"),
-    image: typeof user.image === "string" ? user.image : null,
-    createdAt: asDateString(user.createdAt),
-  }));
+  if (!Array.isArray(users)) {
+    return [];
+  }
+
+  return users.map((raw) => {
+    const user = asDoc(raw) ?? {};
+
+    return {
+      id: String(user._id),
+      name: asString(user.name, "WedPlan user"),
+      email: asString(user.email),
+      role: asString(user.role, "customer"),
+      isBlocked: user.isBlocked === true,
+      businessName: asString(user.businessName),
+      subscriptionPlan: asString(user.subscriptionPlan, "free"),
+      image: typeof user.image === "string" ? user.image : null,
+      createdAt: asDateString(user.createdAt),
+    };
+  });
 }
 
 export type TransactionRow = {
@@ -481,23 +374,15 @@ export type TransactionRow = {
 };
 
 export async function getAdminTransactions(): Promise<TransactionRow[]> {
-  const transactions = await transactionsCollection()
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray();
+  const transactions = await readJson("/admin/transactions");
 
-  const vendorIds = transactions
-    .map((transaction) => toObjectId(String(transaction.vendorId ?? "")))
-    .filter((id): id is NonNullable<typeof id> => id !== null);
+  if (!Array.isArray(transactions)) {
+    return [];
+  }
 
-  const vendors = vendorIds.length
-    ? await usersCollection().find({ _id: { $in: vendorIds } }).toArray()
-    : [];
-
-  const vendorMap = new Map(vendors.map((vendor) => [String(vendor._id), vendor]));
-
-  return transactions.map((transaction) => {
-    const vendor = vendorMap.get(String(transaction.vendorId ?? ""));
+  return transactions.map((raw) => {
+    const transaction = asDoc(raw) ?? {};
+    const vendor = asDoc(transaction.vendor);
 
     return {
       id: String(transaction._id),
@@ -516,15 +401,11 @@ export async function getAdminTransactions(): Promise<TransactionRow[]> {
   });
 }
 
-
+/** Homepage — শুধু approved + active, নতুন আগে, সর্বোচ্চ ৬টি (public route)। */
 export async function getLatestServices() {
-  const services = await servicesCollection()
-    .find({ status: "approved", isActive: true })
-    .sort({ createdAt: -1 })
-    .limit(6)
-    .toArray();
+  const services = await readJson("/services?limit=6", { auth: false });
 
-  return mapServicesWithVendors(services as Doc[]);
+  return mapServices(services);
 }
 
 export type BrowseServiceFilters = {
@@ -536,59 +417,35 @@ export type BrowseServiceFilters = {
 
 /**
  * Browse Services — শুধু approved ও active service।
- * সব filters একসাথে একটি query-তে যায়, তাই একসাথে ব্যবহার করলেও ফল সঠিক।
- * ইচ্ছাকৃত কোনো limit নেই — project-এ আগে থেকে pagination নেই।
+ * সব filters একসাথে Express-এর একটি query-তে যায় (search/category/location/sort)।
  */
 export async function getBrowseServices(filters: BrowseServiceFilters = {}) {
-  const query: Record<string, unknown> = {
-    status: "approved",
-    isActive: true,
-  };
+  const query = new URLSearchParams();
 
   const search = filters.search?.trim();
-  if (search) {
-    query.serviceName = { $regex: escapeRegExp(search), $options: "i" };
-  }
+  if (search) query.set("search", search);
 
   const category = filters.category?.trim();
-  if (category) {
-    query.category = category;
-  }
+  if (category) query.set("category", category);
 
   const location = filters.location?.trim();
-  if (location) {
-    query.location = { $regex: escapeRegExp(location), $options: "i" };
-  }
+  if (location) query.set("location", location);
 
-  const sort: Record<string, 1 | -1> =
-    filters.sort === "price-asc"
-      ? { price: 1 }
-      : filters.sort === "price-desc"
-        ? { price: -1 }
-        : { createdAt: -1 };
+  const sort = filters.sort?.trim();
+  if (sort) query.set("sort", sort);
 
-  const services = await servicesCollection().find(query).sort(sort).toArray();
-
-  return mapServicesWithVendors(services as Doc[]);
-}
-
-/** Filter-এর জন্য category তাকলে DB-র নিজের values থেকেই আসে — নতুন কিছু তৈরি হয় না। */
-export async function getBrowseCategories(): Promise<string[]> {
-  const values = await servicesCollection().distinct("category", {
-    status: "approved",
-    isActive: true,
+  const services = await readJson(`/services?${query.toString()}`, {
+    auth: false,
   });
 
-  return Array.from(
-    new Set(
-      values
-        .filter(
-          (value): value is string =>
-            typeof value === "string" && !!value.trim(),
-        )
-        .map((value) => value.trim()),
-    ),
-  ).sort((a, b) => a.localeCompare(b));
+  return mapServices(services);
+}
+
+/** Filter-এর জন্য category তালিকা DB-র নিজের approved+active values থেকে আসে। */
+export async function getBrowseCategories(): Promise<string[]> {
+  const categories = await readJson("/services/categories", { auth: false });
+
+  return Array.isArray(categories) ? categories : [];
 }
 
 export type ServiceDetails = {
@@ -603,38 +460,29 @@ export type ServiceDetails = {
 };
 
 /**
- * Service Details — শুধু approved ও active service দেখানো যাবে।
- * Vendor-এর শুধু নিরাপদ, public তথ্যই ফেরত দেওয়া হয়
- * (password/token/credential কখনো অন্তর্ভুক্ত হয় না)।
+ * Service Details — শুধু approved ও active service।
+ * Express vendor-এর শুধু public field projection দেয়, তাই
+ * password/token/credential response-এ কখনো আসে না।
  */
 export async function getServiceDetails(
   serviceId: string,
 ): Promise<ServiceDetails | null> {
-  const oid = toObjectId(serviceId);
-
-  if (!oid) {
-    return null;
-  }
-
-  const service = await servicesCollection().findOne({
-    _id: oid,
-    status: "approved",
-    isActive: true,
+  const doc = await readJson(`/services/${encodeURIComponent(serviceId)}`, {
+    auth: false,
   });
 
-  if (!service) {
+  const raw = asDoc(doc);
+
+  if (!raw || !raw._id) {
     return null;
   }
 
-  const vendorOid = toObjectId(String(service.vendorId ?? ""));
-  const vendor = vendorOid
-    ? await usersCollection().findOne({ _id: vendorOid })
-    : null;
+  const vendor = asDoc(raw.vendor);
 
   return {
-    service: mapService(service as Doc, (vendor ?? undefined) as Doc | undefined),
+    service: mapService(raw),
     vendor: {
-      id: String(service.vendorId ?? ""),
+      id: String(raw.vendorId ?? ""),
       name: asString(vendor?.name, "Vendor"),
       businessName: asString(vendor?.businessName),
       email: asString(vendor?.email),

@@ -1,64 +1,39 @@
 import { NextResponse } from "next/server";
 
-import {
-  authenticate,
-  badRequest,
-  notFound,
-  serverError,
-} from "@/lib/api-auth";
-import { getAdminServices } from "@/lib/dashboard-data";
-import { servicesCollection, toObjectId } from "@/lib/collections";
+import { proxyList, proxyRequest } from "@/lib/express-api";
 
 export const runtime = "nodejs";
 
+/**
+ * GET /api/admin/services → Express `GET /admin/services` (শুধু admin)
+ * সব status-এর service, vendor public data সহ (credential ছাড়া)।
+ */
 export async function GET(request: Request) {
-  try {
-    const auth = await authenticate(request, ["admin"]);
-
-    if (auth.error) {
-      return auth.error;
-    }
-
-    return NextResponse.json({ services: await getAdminServices() });
-  } catch (error) {
-    return serverError(error);
-  }
+  return proxyList(request, "/admin/services", "services");
 }
 
 /**
- * DELETE /api/admin/services — শুধু Admin।
- * Vendor নিজের service delete করতে পারে সেটা `/api/services/:id` দিয়ে —
- * সেটার আচরণ অপরিবর্তিত রাখা হয়েছে।
+ * DELETE /api/admin/services — শুধুমাত্র Admin।
+ *
+ * Client `body.id` পাঠায় (admin table-এর row id), Express path param
+ * নেয় — তাই শুধু সেই id অক্ষত রেখে route translate করা হয়।
+ * Ownership/role/404 সব Express `DELETE /services/:id`-এই চেক হয়।
+ *
+ * Vendor-এর delete পথ আলাদা: `/api/services/:id` — সেটা vendor-কে
+ * নিজের service-র বাইরে অন্য কিছু মুছতে দেয় না।
  */
 export async function DELETE(request: Request) {
-  try {
-    const auth = await authenticate(request, ["admin"]);
+  const cloned = request.clone();
 
-    if (auth.error) {
-      return auth.error;
-    }
+  const body = (await cloned.json().catch(() => null)) as
+    | Record<string, unknown>
+    | null;
 
-    const body = (await request.json().catch(() => null)) as
-      | Record<string, unknown>
-      | null;
+  const id = typeof body?.id === "string" ? body.id.trim() : "";
 
-    const serviceId = toObjectId(String(body?.id ?? ""));
-
-    if (!serviceId) {
-      return badRequest("Invalid service ID.");
-    }
-
-    const result = await servicesCollection().deleteOne({ _id: serviceId });
-
-    if (result.deletedCount === 0) {
-      return notFound("Service not found.");
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: "Service deleted successfully.",
-    });
-  } catch (error) {
-    return serverError(error);
+  if (!id) {
+    return NextResponse.json({ error: "Invalid service ID." }, { status: 400 });
   }
+
+  return proxyRequest(request, `/services/${encodeURIComponent(id)}`);
 }

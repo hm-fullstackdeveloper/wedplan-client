@@ -132,9 +132,8 @@ export default function Hero() {
               />
             </Link>
 
-            <span
-              aria-disabled="true"
-              title="How It Works section coming soon"
+            <a
+              href="#how-it-works"
               className={cn(
                 buttonVariants({ variant: "outline" }),
                 "h-12 w-full cursor-default justify-center rounded-full border-white/50 bg-white/10 px-5 text-sm font-semibold text-white backdrop-blur-md hover:border-white/50 hover:bg-white/10 hover:text-white sm:w-auto",
@@ -142,10 +141,7 @@ export default function Hero() {
             >
               <CirclePlay className="size-4 text-brand-soft" aria-hidden="true" />
               Discover How It Works
-              <span className="ml-0.5 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-medium text-white">
-                Soon
-              </span>
-            </span>
+            </a>
           </motion.div>
 
           {/* Trust Message */}
