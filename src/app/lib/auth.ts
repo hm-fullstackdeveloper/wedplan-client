@@ -25,8 +25,15 @@ type SignInHookContext = {
 };
 
 export const auth = betterAuth({
-  // ⚠️ baseURL এখানে দেওয়া হয়নি — Better Auth নিজেই BETTER_AUTH_URL
-  // env থেকে পড়ে নেবে। .env-এর লাইনটা ঠিক করার পর এটা কাজ করবে।
+  baseURL:
+    process.env.BETTER_AUTH_URL || "http://localhost:3000",
+
+  trustedOrigins: [
+    "https://wedplan-client-6ewi.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+  ],
+
   database: mongodbAdapter(
     client.db("wedplan_project")
   ),
