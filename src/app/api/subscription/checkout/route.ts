@@ -68,6 +68,34 @@ export async function POST(request: Request) {
     const origin = new URL(request.url).origin;
     const stripe = new Stripe(secretKey);
 
+    // Repeat click / refresh-এ নতুন করে session ও নতুন pending transaction তৈরি
+    // হওয়া যাবে না। আগের pending row-র Stripe session এখনো open থাকলে
+    // সেই একই checkout link ফেরত — এক vendor-এর জন্য একটাই open session।
+    const pending = await transactionsCollection().findOne(
+      {
+        vendorId,
+        status: "pending",
+        stripeSessionId: { $exists: true, $ne: "" },
+      },
+      { sort: { createdAt: -1 } },
+    );
+
+    if (pending?.stripeSessionId) {
+      try {
+        const existingSession = await stripe.checkout.sessions.retrieve(
+          String(pending.stripeSessionId),
+        );
+
+        if (existingSession.status === "open" && existingSession.url) {
+          return NextResponse.json({ url: existingSession.url });
+        }
+        // expired/complete হলে নিচে নতুন session তৈরি হবে; পুরনো row-র status
+        // Stripe নিজের `checkout.session.expired` webhook দিয়ে ঠিক হবে।
+      } catch {
+        // Session Stripe-তে আর নেই (মুছে ফেলা/পুরনো) — নতুন দিয়ে শুরু।
+      }
+    }
+
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       line_items: [{ price: priceId, quantity: 1 }],
@@ -81,8 +109,14 @@ export async function POST(request: Request) {
       cancel_url: `${origin}/vendor/subscription?status=cancelled`,
     });
 
+    // string বা expanded object — দুটোই আসতে পারে; renewal event এই id দিয়েই
+    // vendor-কে খুঁজে বের করবে, তাই খালি রাখা চলবে না।
+    const subscription =
+      session.subscription as string | { id?: string } | null;
     const subscriptionId =
-      typeof session.subscription === "string" ? session.subscription : "";
+      typeof subscription === "string"
+        ? subscription
+        : subscription?.id ?? "";
 
     await transactionsCollection().insertOne({
       vendorId,
