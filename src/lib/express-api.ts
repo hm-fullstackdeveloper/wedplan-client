@@ -1,19 +1,6 @@
 import { NextResponse } from "next/server";
 
-/**
- * Central Express API client for the Next.js app.
- *
- * Architecture: Next.js Client → Express Server → MongoDB
- *
- * এটাই একমাত্র জায়গা যেখানে Express server-এর base URL সেট হয় —
- * সব route handler ও data helper এখান থেকেই ব্যবহার করে (duplicate
- * base URL কোথাও নেই)।
- *
- * Authentication bridge: ইনকামিং browser cookie (Better Auth session token)
- * সরাসরি Express-এ forward করা হয়। Express নিজে MongoDB-র `session`
- * collection থেকে তা verify করে — তাই Next.js কোনো token বা role
- * নিজে যাচাই বা তৈরি করে না।
- */
+
 export const EXPRESS_API_URL = (
   process.env.EXPRESS_API_URL ?? "http://localhost:5000"
 ).replace(/\/+$/, "");
@@ -76,11 +63,7 @@ export async function expressFetch(
   }
 }
 
-/**
- * Express-এর response সরাসরি client-কে ফেরত — status code ও JSON body
- * অক্ষত থাকে, তাই frontend-এর `response.ok` / `data.error` / `data.message`
- * যেভাবে চলত, সেভাবেই চলবে।
- */
+
 export async function forward(response: Response): Promise<NextResponse> {
   const text = await response.text();
 
@@ -90,14 +73,7 @@ export async function forward(response: Response): Promise<NextResponse> {
   });
 }
 
-/**
- * Next.js Route Handler → Express এক-এক proxy।
- *
- * এই route handler-এ কোনো business logic থাকে না: method, body ও browser-এর
- * session cookie অক্ষত হয়ে Express-এ যায়, সেখানেই auth/role/ownership/
- * validation/safe error — সব একবারই চেক হয় (duplicate logic নয়)।
- * Express-এর status code ও body এভাবেই ফেরত যায়।
- */
+
 export async function proxyRequest(
   request: Request,
   path: string,
